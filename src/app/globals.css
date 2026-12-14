@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
+
+  /* Neutral Ramp (OKLCH, cool slate undertone) */
+  --n-50: oklch(0.97 0.003 260);
+  --n-200: oklch(0.84 0.006 260);
+  --n-400: oklch(0.68 0.008 260);
+  --n-500: oklch(0.55 0.008 260);
+  --n-700: oklch(0.27 0.006 260);
+  --n-800: oklch(0.21 0.005 260);
+  --n-900: oklch(0.165 0.005 260);
+  --n-950: oklch(0.125 0.004 260);
+
+  /* Accent Ramp (Single disciplined electric blue) */
+  --accent-solid: oklch(0.62 0.19 255);
+  --accent-hover: oklch(0.67 0.19 255);
+  --accent-soft: oklch(0.62 0.19 255 / 0.14);
+  --accent-ring: oklch(0.62 0.19 255 / 0.35);
+  --accent-text: oklch(0.76 0.14 255);
+
+  /* Semantic Status Ramps (>= 90 deg from accent hue) */
+  --status-positive: oklch(0.73 0.15 160);
+  --status-positive-soft: oklch(0.73 0.15 160 / 0.13);
+  --status-negative: oklch(0.67 0.19 24);
+  --status-negative-soft: oklch(0.67 0.19 24 / 0.13);
+  --chart-secondary: oklch(0.73 0.13 200);
+  --chart-tertiary: oklch(0.76 0.12 85);
+
+  /* Role Tokens */
+  --bg-canvas: var(--n-950);
+  --bg-hud: oklch(0.168 0.005 260 / 0.88);
+  --bg-surface: oklch(0.205 0.006 260 / 0.72);
+  --bg-hover: oklch(1 0 0 / 0.065);
+  --bg-active: oklch(1 0 0 / 0.1);
+
+  --text-primary: var(--n-50);
+  --text-secondary: var(--n-400);
+  --text-muted: var(--n-500);
+
+  --border-hairline: oklch(1 0 0 / 0.08);
+  --border-control: oklch(1 0 0 / 0.13);
+
+  /* Elevation Shadows (better-ui: shadows for elevation, hairlines for structure) */
+  --shadow-hud:
+    0 0 0 1px oklch(1 0 0 / 0.09),
+    0 24px 64px -12px oklch(0 0 0 / 0.72),
+    0 6px 20px -4px oklch(0 0 0 / 0.45),
+    inset 0 1px 0 oklch(1 0 0 / 0.12);
+  --shadow-pill:
+    0 0 0 1px oklch(1 0 0 / 0.1),
+    0 12px 32px -8px oklch(0 0 0 / 0.65),
+    inset 0 1px 0 oklch(1 0 0 / 0.12);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text-primary);
+  }
+}
+
+.cue-hud-surface {
+  background-color: var(--bg-hud);
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-hud);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+}
+
+.cue-pill-surface {
+  background-color: var(--bg-hud);
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-pill);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.cue-scroll {
+  overscroll-behavior: contain;
+}
+
+@keyframes cueEq {
+  0%, 100% { transform: scaleY(0.3); opacity: 0.45; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+@keyframes cueEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cue-panel-enter {
+  animation: cueEnter 220ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cue-panel-enter {
+    animation: none;
+  }
+}
