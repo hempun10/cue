@@ -2,7 +2,6 @@
 
 A floating overlay that listens to your meeting and surfaces clickable question pills as the topic shifts. Tap one to get live OpenUI charts and sliders you can drag mid-call instead of reading paragraphs of chat.
 
-Built for the **Burn The Chat** OpenUI Buildathon (Application Track).
 
 ![Cue Dev Progress 10-Day Delivery Simulator](docs/cue-dev-simulator.png)
 
