@@ -2,50 +2,80 @@
 
 import * as React from "react";
 import type { LiveConversation, QuickSuggestion } from "@/lib/cue-engine";
+import { ExternalStore } from "@/lib/external-store";
 
-interface UseMeetingBeatsOptions {
+interface BeatCallbacks {
   onBeatStart: () => void;
   onHeardLine: (line: string) => void;
   onSuggestions: (items: QuickSuggestion[]) => void;
 }
 
-export function useMeetingBeats({
-  onBeatStart,
-  onHeardLine,
-  onSuggestions,
-}: UseMeetingBeatsOptions) {
-  const timersRef = React.useRef<number[]>([]);
-  const [playingBeats, setPlayingBeats] = React.useState(false);
+class MeetingBeatsController {
+  private timers: number[] = [];
+  readonly store: ExternalStore<boolean>;
 
-  const stopBeats = React.useCallback(() => {
-    timersRef.current.forEach((id) => window.clearTimeout(id));
-    timersRef.current = [];
-    setPlayingBeats(false);
-  }, []);
+  constructor() {
+    this.store = new ExternalStore<boolean>(false, {
+      onDetach: () => this.clearTimers(),
+    });
+  }
 
-  const playBeats = React.useCallback(
-    (conversation: LiveConversation) => {
-      stopBeats();
-      onBeatStart();
-      onSuggestions([]);
-      onHeardLine("Listening for meeting context…");
-      setPlayingBeats(true);
+  private clearTimers(): void {
+    if (typeof window !== "undefined") {
+      this.timers.forEach((id) => window.clearTimeout(id));
+    }
+    this.timers = [];
+  }
 
-      conversation.beats.forEach((beat, idx) => {
-        const id = window.setTimeout(() => {
-          onHeardLine(beat.caption);
-          onSuggestions(conversation.suggestions.slice(0, beat.visibleSuggestions));
-          if (idx === conversation.beats.length - 1) {
-            setPlayingBeats(false);
-          }
-        }, beat.delayMs);
-        timersRef.current.push(id);
-      });
-    },
-    [onBeatStart, onHeardLine, onSuggestions, stopBeats]
+  stop = (): void => {
+    this.clearTimers();
+    this.store.setState(false);
+  };
+
+  play = (conversation: LiveConversation, callbacks: BeatCallbacks): void => {
+    this.clearTimers();
+    callbacks.onBeatStart();
+    callbacks.onSuggestions([]);
+    callbacks.onHeardLine("Listening for meeting context…");
+    this.store.setState(true);
+
+    if (typeof window === "undefined") return;
+
+    conversation.beats.forEach((beat, idx) => {
+      const id = window.setTimeout(() => {
+        callbacks.onHeardLine(beat.caption);
+        callbacks.onSuggestions(conversation.suggestions.slice(0, beat.visibleSuggestions));
+        if (idx === conversation.beats.length - 1) {
+          this.store.setState(false);
+        }
+      }, beat.delayMs);
+      this.timers.push(id);
+    });
+  };
+}
+
+export function useMeetingBeats(callbacks: BeatCallbacks) {
+  const controllerRef = React.useRef<MeetingBeatsController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new MeetingBeatsController();
+  }
+  const controller = controllerRef.current;
+
+  const callbacksRef = React.useRef(callbacks);
+  callbacksRef.current = callbacks;
+
+  const playingBeats = React.useSyncExternalStore(
+    controller.store.subscribe,
+    controller.store.getSnapshot,
+    () => false
   );
 
-  React.useEffect(() => stopBeats, [stopBeats]);
+  const playBeats = React.useCallback(
+    (conversation: LiveConversation) => controller.play(conversation, callbacksRef.current),
+    [controller]
+  );
+
+  const stopBeats = React.useCallback(() => controller.stop(), [controller]);
 
   return { playingBeats, playBeats, stopBeats };
 }

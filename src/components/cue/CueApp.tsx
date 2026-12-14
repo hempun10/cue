@@ -22,7 +22,7 @@ import { InspectorDrawer } from "./InspectorDrawer";
 import { PinnedDecisionsStrip, type PinnedNote } from "./PinnedDecisionsStrip";
 import { MeetingStageBackdrop } from "./MeetingStageBackdrop";
 
-const OPENAI_KEY_STORAGE = "cue_openai_key";
+const OPENAI_KEY_PATTERN = /^sk-[A-Za-z0-9_-]{16,256}$/;
 
 export function CueApp() {
   const { pipContainer, pipSupported, isNativeMac, isFloating, openPiP, closePiP } =
@@ -44,31 +44,24 @@ export function CueApp() {
   const [askInput, setAskInput] = React.useState("");
   const [showInspector, setShowInspector] = React.useState(false);
   const [showKeyRow, setShowKeyRow] = React.useState(false);
+  // Keep BYOK key strictly in memory (never written to localStorage/cookies).
   const [openAiKey, setOpenAiKey] = React.useState("");
   const [keyDraft, setKeyDraft] = React.useState("");
   const [pins, setPins] = React.useState<PinnedNote[]>([]);
 
-  React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(OPENAI_KEY_STORAGE) || "";
-      if (saved) {
-        setOpenAiKey(saved);
-        setKeyDraft(saved);
-      }
-    } catch {
-      // Ignore storage restrictions.
-    }
-  }, []);
-
-  React.useEffect(() => {
+  // React 19 ref cleanup callback for global Escape shortcut (zero useEffect).
+  const showKeyRowRef = React.useRef(showKeyRow);
+  showKeyRowRef.current = showKeyRow;
+  const attachEscapeRef = React.useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (showKeyRow) setShowKeyRow(false);
+      if (showKeyRowRef.current) setShowKeyRow(false);
       else setExpanded(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showKeyRow]);
+  }, []);
 
   const handleExpand = React.useCallback(() => setExpanded(true), []);
   const handleCollapse = React.useCallback(() => setExpanded(false), []);
@@ -171,15 +164,13 @@ export function CueApp() {
 
   const saveKey = React.useCallback(() => {
     const clean = keyDraft.trim();
-    setOpenAiKey(clean);
-    try {
-      if (clean) window.localStorage.setItem(OPENAI_KEY_STORAGE, clean);
-      else window.localStorage.removeItem(OPENAI_KEY_STORAGE);
-    } catch {
-      // Ignore storage restrictions.
+    if (clean && !OPENAI_KEY_PATTERN.test(clean)) {
+      notify("Key must start with sk- (memory only)");
+      return;
     }
+    setOpenAiKey(clean);
     setShowKeyRow(false);
-    notify(clean ? "OpenAI live key active" : "Switched to instant demo visuals");
+    notify(clean ? "OpenAI key active (in-memory only)" : "Switched to instant demo visuals");
   }, [keyDraft, notify]);
 
   const handleAskSubmit = (event: React.FormEvent) => {
@@ -292,7 +283,9 @@ export function CueApp() {
   if (isNativeMac) {
     return (
       <PortalContainerProvider container={null}>
-        <div className="min-h-screen w-full p-2.5 bg-transparent">{hudOverlay}</div>
+        <div ref={attachEscapeRef} className="min-h-screen w-full p-2.5 bg-transparent">
+          {hudOverlay}
+        </div>
       </PortalContainerProvider>
     );
   }
@@ -301,7 +294,10 @@ export function CueApp() {
     <PortalContainerProvider container={pipContainer}>
       {isFloating && pipContainer && createPortal(hudOverlay, pipContainer)}
 
-      <div className="relative min-h-screen w-full overflow-hidden bg-[var(--bg-canvas)] flex flex-col justify-between">
+      <div
+        ref={attachEscapeRef}
+        className="relative min-h-screen w-full overflow-hidden bg-[var(--bg-canvas)] flex flex-col justify-between"
+      >
         <MeetingStageBackdrop
           conversations={LIVE_CONVERSATIONS}
           activeConversation={activeConversation}

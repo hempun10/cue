@@ -16,7 +16,77 @@ import { Button } from "@/components/ui/button";
 import { Slider as UiSlider } from "@/components/ui/slider";
 import { Switch as UiSwitch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ExternalStore } from "@/lib/external-store";
 import { formatDuration, formatMetricValue, playChime } from "./format";
+
+interface CountdownSnapshot {
+  remaining: number;
+  running: boolean;
+}
+
+class CountdownController {
+  readonly store: ExternalStore<CountdownSnapshot>;
+  private intervalId: number | null = null;
+  private initialSeconds: number;
+
+  constructor(initialSeconds: number, autoStart: boolean) {
+    this.initialSeconds = initialSeconds;
+    this.store = new ExternalStore<CountdownSnapshot>(
+      { remaining: initialSeconds, running: autoStart },
+      {
+        onAttach: () => {
+          if (this.store.getSnapshot().running) this.startTicking();
+        },
+        onDetach: () => this.stopTicking(),
+      }
+    );
+  }
+
+  private startTicking(): void {
+    if (this.intervalId !== null || typeof window === "undefined") return;
+    this.intervalId = window.setInterval(() => {
+      const current = this.store.getSnapshot();
+      if (current.remaining <= 1) {
+        this.stopTicking();
+        playChime();
+        this.store.setState({ remaining: 0, running: false });
+      } else {
+        this.store.setState({ remaining: current.remaining - 1, running: true });
+      }
+    }, 1000);
+  }
+
+  private stopTicking(): void {
+    if (this.intervalId !== null && typeof window !== "undefined") {
+      window.clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+  }
+
+  syncInitial(nextInitial: number): void {
+    if (nextInitial === this.initialSeconds) return;
+    this.initialSeconds = nextInitial;
+    this.stopTicking();
+    this.store.setState({ remaining: nextInitial, running: false });
+  }
+
+  toggle = (): void => {
+    const current = this.store.getSnapshot();
+    if (current.running) {
+      this.stopTicking();
+      this.store.setState({ ...current, running: false });
+    } else {
+      const nextRemaining = current.remaining <= 0 ? this.initialSeconds : current.remaining;
+      this.store.setState({ remaining: nextRemaining, running: true });
+      this.startTicking();
+    }
+  };
+
+  reset = (): void => {
+    this.stopTicking();
+    this.store.setState({ remaining: this.initialSeconds, running: false });
+  };
+}
 
 export const SliderComp = defineComponent({
   name: "Slider",
@@ -194,25 +264,22 @@ export const TimerComp = defineComponent({
   }),
   component: ({ props }) => {
     const initial = Math.max(5, Math.round(Number(props.seconds) || 60));
-    const [remaining, setRemaining] = React.useState(initial);
-    const [running, setRunning] = React.useState(Boolean(props.autoStart));
+    const entryRef = React.useRef<{ initial: number; ctrl: CountdownController } | null>(null);
+    if (!entryRef.current || entryRef.current.initial !== initial) {
+      entryRef.current?.ctrl.reset();
+      entryRef.current = {
+        initial,
+        ctrl: new CountdownController(initial, Boolean(props.autoStart)),
+      };
+    }
+    const controller = entryRef.current.ctrl;
+    const serverSnapshot = React.useMemo(() => ({ remaining: initial, running: false }), [initial]);
 
-    React.useEffect(() => setRemaining(initial), [initial]);
-
-    React.useEffect(() => {
-      if (!running) return;
-      const id = window.setInterval(() => {
-        setRemaining((prev) => {
-          if (prev <= 1) {
-            setRunning(false);
-            playChime();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-      return () => window.clearInterval(id);
-    }, [running]);
+    const { remaining, running } = React.useSyncExternalStore(
+      controller.store.subscribe,
+      controller.store.getSnapshot,
+      () => serverSnapshot
+    );
 
     return (
       <div className="flex items-center justify-between gap-3 rounded-[10px] bg-[oklch(1_0_0/0.035)] px-3.5 py-2.5">
@@ -226,19 +293,11 @@ export const TimerComp = defineComponent({
           <span className="font-mono text-[16px] font-semibold tabular text-[var(--text-primary)]">
             {formatDuration(remaining)}
           </span>
-          <Button variant="secondary" size="xs" onClick={() => setRunning((r) => !r)}>
+          <Button variant="secondary" size="xs" onClick={controller.toggle}>
             {running ? <Pause className="h-3 w-3" strokeWidth={1.75} /> : <Play className="h-3 w-3" strokeWidth={1.75} />}
             {running ? "Pause" : "Start"}
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              setRunning(false);
-              setRemaining(initial);
-            }}
-            aria-label="Reset timer"
-          >
+          <Button variant="ghost" size="icon" onClick={controller.reset} aria-label="Reset timer">
             <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.65} />
           </Button>
         </div>

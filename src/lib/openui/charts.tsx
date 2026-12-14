@@ -18,15 +18,19 @@ interface Point2D {
   v: number;
 }
 
+function safeCoord(n: number): string {
+  return (Number.isFinite(n) ? n : 0).toFixed(1);
+}
+
 function buildSmoothPath(pts: Point2D[]): string {
   if (pts.length === 0) return "";
-  if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
-  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  if (pts.length === 1) return `M ${safeCoord(pts[0].x)} ${safeCoord(pts[0].y)}`;
+  let d = `M ${safeCoord(pts[0].x)} ${safeCoord(pts[0].y)}`;
   for (let i = 0; i < pts.length - 1; i++) {
     const p0 = pts[i];
     const p1 = pts[i + 1];
-    const cx = ((p0.x + p1.x) / 2).toFixed(1);
-    d += ` C ${cx} ${p0.y.toFixed(1)}, ${cx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+    const cx = safeCoord((p0.x + p1.x) / 2);
+    d += ` C ${cx} ${safeCoord(p0.y)}, ${cx} ${safeCoord(p1.y)}, ${safeCoord(p1.x)} ${safeCoord(p1.y)}`;
   }
   return d;
 }

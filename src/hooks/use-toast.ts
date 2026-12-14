@@ -1,31 +1,54 @@
 "use client";
 
 import * as React from "react";
+import { ExternalStore } from "@/lib/external-store";
+
+class ToastController {
+  private timerId: number | null = null;
+  readonly store: ExternalStore<string | null>;
+
+  constructor() {
+    this.store = new ExternalStore<string | null>(null, {
+      onDetach: () => this.clearTimer(),
+    });
+  }
+
+  private clearTimer(): void {
+    if (this.timerId !== null && typeof window !== "undefined") {
+      window.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+  }
+
+  notify = (message: string, durationMs = 2200): void => {
+    this.clearTimer();
+    this.store.setState(message);
+    if (typeof window !== "undefined") {
+      this.timerId = window.setTimeout(() => {
+        this.store.setState((current) => (current === message ? null : current));
+        this.timerId = null;
+      }, durationMs);
+    }
+  };
+}
 
 export function useToast(durationMs = 2200) {
-  const [toast, setToast] = React.useState<string | null>(null);
-  const timerRef = React.useRef<number | null>(null);
+  const controllerRef = React.useRef<ToastController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new ToastController();
+  }
+  const controller = controllerRef.current;
 
-  const clear = React.useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  const notify = React.useCallback(
-    (message: string) => {
-      clear();
-      setToast(message);
-      timerRef.current = window.setTimeout(() => {
-        setToast((current) => (current === message ? null : current));
-        timerRef.current = null;
-      }, durationMs);
-    },
-    [clear, durationMs]
+  const toast = React.useSyncExternalStore(
+    controller.store.subscribe,
+    controller.store.getSnapshot,
+    () => null
   );
 
-  React.useEffect(() => clear, [clear]);
+  const notify = React.useCallback(
+    (message: string) => controller.notify(message, durationMs),
+    [controller, durationMs]
+  );
 
   return { toast, notify };
 }

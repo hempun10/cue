@@ -2,9 +2,10 @@
 
 import * as React from "react";
 import { deriveSuggestionsFromSpeech, type QuickSuggestion } from "@/lib/cue-engine";
-import type { SpeechRecognitionInstance } from "@/types/browser";
+import { ExternalStore } from "@/lib/external-store";
+import type { CueNativeEventPayload, SpeechRecognitionInstance } from "@/types/browser";
 
-interface UseSpeechCaptureOptions {
+interface SpeechCaptureCallbacks {
   isNativeMac: boolean;
   onHeardLine: (line: string) => void;
   onSuggestions: (items: QuickSuggestion[]) => void;
@@ -12,67 +13,70 @@ interface UseSpeechCaptureOptions {
   onNotify: (msg: string) => void;
 }
 
-export function useSpeechCapture({
-  isNativeMac,
-  onHeardLine,
-  onSuggestions,
-  onScreenCapture,
-  onNotify,
-}: UseSpeechCaptureOptions) {
-  const [micActive, setMicActive] = React.useState(false);
-  const recognitionRef = React.useRef<SpeechRecognitionInstance | null>(null);
+class SpeechCaptureController {
+  readonly store: ExternalStore<boolean>;
+  private recognition: SpeechRecognitionInstance | null = null;
+  private getCallbacks: () => SpeechCaptureCallbacks;
 
-  // Stop any active browser speech recognizer on unmount.
-  React.useEffect(() => {
-    return () => {
-      recognitionRef.current?.stop();
-      recognitionRef.current = null;
-    };
-  }, []);
+  constructor(getCallbacks: () => SpeechCaptureCallbacks) {
+    this.getCallbacks = getCallbacks;
+    this.store = new ExternalStore<boolean>(false, {
+      onAttach: () => this.attachNativeBridge(),
+      onDetach: () => this.detachAll(),
+    });
+  }
 
-  // Wire native macOS Swift SFSpeechRecognizer & ScreenCaptureKit bridge.
-  React.useEffect(() => {
-    window.__cueNativeEvent = (payload) => {
+  private attachNativeBridge(): void {
+    if (typeof window === "undefined") return;
+    window.__cueNativeEvent = (payload: CueNativeEventPayload) => {
+      const cb = this.getCallbacks();
       if (payload.type === "transcript" && payload.text) {
-        onHeardLine(`“${payload.text}”`);
+        cb.onHeardLine(`“${payload.text}”`);
         if (payload.isFinal && payload.text.trim().length > 8) {
-          onSuggestions(deriveSuggestionsFromSpeech(payload.text));
+          cb.onSuggestions(deriveSuggestionsFromSpeech(payload.text));
         }
       } else if (payload.type === "screen" && payload.dataUrl) {
-        onNotify("Captured screen behind Cue — generating visual…");
-        onScreenCapture(payload.dataUrl);
+        cb.onNotify("Captured screen behind Cue — generating visual…");
+        cb.onScreenCapture(payload.dataUrl);
       } else if (payload.type === "status") {
-        if (payload.status === "listening") setMicActive(true);
-        if (payload.status === "stopped") setMicActive(false);
+        if (payload.status === "listening") this.store.setState(true);
+        if (payload.status === "stopped") this.store.setState(false);
       } else if (payload.type === "error" && payload.message) {
-        onNotify(payload.message);
+        cb.onNotify(payload.message);
       }
     };
+  }
 
-    return () => {
+  private detachAll(): void {
+    this.recognition?.stop();
+    this.recognition = null;
+    if (typeof window !== "undefined") {
       delete window.__cueNativeEvent;
-    };
-  }, [onHeardLine, onNotify, onScreenCapture, onSuggestions]);
+    }
+  }
 
-  const toggleMic = React.useCallback(() => {
-    if (isNativeMac && window.webkit?.messageHandlers?.cueNative) {
+  toggleMic = (): void => {
+    const cb = this.getCallbacks();
+    const active = this.store.getSnapshot();
+
+    if (cb.isNativeMac && window.webkit?.messageHandlers?.cueNative) {
       window.webkit.messageHandlers.cueNative.postMessage({
-        cmd: micActive ? "stopSpeech" : "startSpeech",
+        cmd: active ? "stopSpeech" : "startSpeech",
       });
-      setMicActive((v) => !v);
+      this.store.setState(!active);
       return;
     }
 
-    if (micActive) {
-      recognitionRef.current?.stop();
-      recognitionRef.current = null;
-      setMicActive(false);
+    if (active) {
+      this.recognition?.stop();
+      this.recognition = null;
+      this.store.setState(false);
       return;
     }
 
     const SpeechRec = window.SpeechRecognition ?? window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      onNotify("Live Speech API requires Chrome or Cue.app");
+      cb.onNotify("Live Speech API requires Chrome or Cue.app");
       return;
     }
 
@@ -81,33 +85,36 @@ export function useSpeechCapture({
     rec.interimResults = true;
     rec.lang = "en-US";
     rec.onresult = (event) => {
+      const latest = this.getCallbacks();
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const res = event.results[i];
         const text = res?.[0]?.transcript?.trim() ?? "";
         if (!text) continue;
-        onHeardLine(`“${text}”`);
+        latest.onHeardLine(`“${text}”`);
         if (res.isFinal && text.length > 8) {
-          onSuggestions(deriveSuggestionsFromSpeech(text));
+          latest.onSuggestions(deriveSuggestionsFromSpeech(text));
         }
       }
     };
-    rec.onerror = () => setMicActive(false);
-    rec.onend = () => setMicActive(false);
+    rec.onerror = () => this.store.setState(false);
+    rec.onend = () => this.store.setState(false);
     rec.start();
 
-    recognitionRef.current = rec;
-    setMicActive(true);
-    onNotify("Listening — quick question pills update as you talk");
-  }, [isNativeMac, micActive, onHeardLine, onNotify, onSuggestions]);
+    this.recognition = rec;
+    this.store.setState(true);
+    cb.onNotify("Listening — quick question pills update as you talk");
+  };
 
-  const captureScreen = React.useCallback(async () => {
-    if (isNativeMac && window.webkit?.messageHandlers?.cueNative) {
+  captureScreen = async (): Promise<void> => {
+    const cb = this.getCallbacks();
+
+    if (cb.isNativeMac && window.webkit?.messageHandlers?.cueNative) {
       window.webkit.messageHandlers.cueNative.postMessage({ cmd: "captureScreen" });
       return;
     }
 
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      onNotify("Screen glance requires desktop Chrome or Cue.app");
+      cb.onNotify("Screen glance requires desktop Chrome or Cue.app");
       return;
     }
 
@@ -123,14 +130,35 @@ export function useSpeechCapture({
         canvas.height = Math.round(video.videoHeight * scale);
         canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
         const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
-        onScreenCapture(dataUrl);
+        this.getCallbacks().onScreenCapture(dataUrl);
       } finally {
         stream.getTracks().forEach((track) => track.stop());
       }
     } catch {
       // User canceled screen picker.
     }
-  }, [isNativeMac, onNotify, onScreenCapture]);
+  };
+}
 
-  return { micActive, toggleMic, captureScreen };
+export function useSpeechCapture(callbacks: SpeechCaptureCallbacks) {
+  const callbacksRef = React.useRef(callbacks);
+  callbacksRef.current = callbacks;
+
+  const controllerRef = React.useRef<SpeechCaptureController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new SpeechCaptureController(() => callbacksRef.current);
+  }
+  const controller = controllerRef.current;
+
+  const micActive = React.useSyncExternalStore(
+    controller.store.subscribe,
+    controller.store.getSnapshot,
+    () => false
+  );
+
+  return {
+    micActive,
+    toggleMic: controller.toggleMic,
+    captureScreen: controller.captureScreen,
+  };
 }

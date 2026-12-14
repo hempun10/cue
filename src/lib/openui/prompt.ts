@@ -9,8 +9,11 @@ export const OpenUIRequestSchema = z.object({
   repairErrors: z.string().max(4000).optional(),
   screenImageDataUrl: z
     .string()
-    .max(5_000_000)
-    .refine((val) => val.startsWith("data:image/"), "Screen image must be an image data URL")
+    .max(3_500_000)
+    .regex(
+      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
+      "Screen image must be a base64-encoded PNG, JPEG, or WebP data URL"
+    )
     .optional(),
   demoProgram: z.string().max(24000).optional(),
 });

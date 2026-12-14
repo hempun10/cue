@@ -5,13 +5,23 @@ import {
   CUE_HUD_SYSTEM_PROMPT,
   OpenUIRequestSchema,
 } from "@/lib/openui/prompt";
+import {
+  checkRateLimit,
+  enforceSameOrigin,
+  getClientIdentifier,
+  isValidOpenAIKey,
+  readBoundedJson,
+} from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const UPSTREAM_TIMEOUT_MS = 45_000;
+const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+
 const STREAM_SECURITY_HEADERS = {
   "Content-Type": "text/plain; charset=utf-8",
-  "Cache-Control": "no-cache, no-transform",
+  "Cache-Control": "no-store, no-transform",
   "X-Content-Type-Options": "nosniff",
 } as const;
 
@@ -97,24 +107,36 @@ function createOpenAISSEStream(
 }
 
 export async function POST(req: NextRequest) {
-  let rawBody: unknown;
-  try {
-    rawBody = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+  if (!enforceSameOrigin(req)) {
+    return Response.json({ error: "Cross-origin requests are not allowed" }, { status: 403 });
   }
 
-  const parsed = OpenUIRequestSchema.safeParse(rawBody);
-  if (!parsed.success) {
+  const rate = checkRateLimit(getClientIdentifier(req), 30, 60_000);
+  if (!rate.allowed) {
     return Response.json(
-      { error: "Invalid OpenUI request payload", details: parsed.error.flatten() },
-      { status: 422 }
+      { error: "Too many requests" },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
     );
   }
 
+  const bodyResult = await readBoundedJson(req, MAX_REQUEST_BYTES);
+  if (!bodyResult.ok) {
+    return Response.json({ error: bodyResult.error }, { status: bodyResult.status });
+  }
+
+  const parsed = OpenUIRequestSchema.safeParse(bodyResult.data);
+  if (!parsed.success) {
+    return Response.json({ error: "Invalid OpenUI request payload" }, { status: 422 });
+  }
+
   const payload = parsed.data;
-  const headerKey = req.headers.get("x-openai-key")?.trim();
-  const apiKey = headerKey || process.env.OPENAI_API_KEY?.trim() || "";
+  const headerKey = req.headers.get("x-openai-key")?.trim() || "";
+  if (headerKey && !isValidOpenAIKey(headerKey)) {
+    return Response.json({ error: "Invalid OpenAI API key format" }, { status: 400 });
+  }
+
+  const envKey = process.env.OPENAI_API_KEY?.trim() || "";
+  const apiKey = headerKey || envKey;
   const model = process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini";
   const shouldUseOpenAI = Boolean(apiKey) && !payload.demoProgram;
 
@@ -133,9 +155,14 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      const upstreamSignal = AbortSignal.any([
+        req.signal,
+        AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      ]);
+
       const upstream = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
-        signal: req.signal,
+        signal: upstreamSignal,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
@@ -152,7 +179,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (upstream.ok && upstream.body) {
-        return new Response(createOpenAISSEStream(upstream.body, req.signal), {
+        return new Response(createOpenAISSEStream(upstream.body, upstreamSignal), {
           headers: {
             ...STREAM_SECURITY_HEADERS,
             "X-Cue-Engine": `openai:${model}`,
@@ -165,7 +192,7 @@ export async function POST(req: NextRequest) {
       if ((err as Error).name === "AbortError") {
         return new Response(null, { status: 499 });
       }
-      fallbackReason = "upstream-network-error";
+      fallbackReason = "upstream-unavailable";
     }
   }
 

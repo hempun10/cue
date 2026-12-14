@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { ExternalStore } from "@/lib/external-store";
 import type { DocumentPiPWindow } from "@/types/browser";
 
 const PortalContainerContext = React.createContext<HTMLElement | null>(null);
@@ -21,6 +22,16 @@ export function PortalContainerProvider({
 
 export function usePortalContainer() {
   return React.useContext(PortalContainerContext);
+}
+
+const noopSubscribe = () => () => {};
+
+function getPipSupportedSnapshot(): boolean {
+  return typeof window !== "undefined" && "documentPictureInPicture" in window;
+}
+
+function getNativeMacSnapshot(): boolean {
+  return typeof window !== "undefined" && Boolean(window.__CUE_NATIVE__);
 }
 
 function mirrorStylesheets(targetDoc: Document): void {
@@ -45,39 +56,31 @@ function mirrorStylesheets(targetDoc: Document): void {
   }
 }
 
-export function useDocumentPiP() {
-  const [pipWindow, setPipWindow] = React.useState<DocumentPiPWindow | null>(null);
-  const [pipSupported, setPipSupported] = React.useState(false);
-  const [isNativeMac, setIsNativeMac] = React.useState(false);
+class DocumentPiPController {
+  readonly store: ExternalStore<DocumentPiPWindow | null>;
+  private detachPageHide: (() => void) | null = null;
 
-  React.useEffect(() => {
-    setPipSupported(typeof window !== "undefined" && "documentPictureInPicture" in window);
-    setIsNativeMac(typeof window !== "undefined" && Boolean(window.__CUE_NATIVE__));
-  }, []);
-
-  // Ensure any floating PiP window closes cleanly if the host component unmounts.
-  React.useEffect(() => {
-    if (!pipWindow) return;
-    const handlePageHide = () => setPipWindow(null);
-    pipWindow.addEventListener("pagehide", handlePageHide);
-    return () => {
-      pipWindow.removeEventListener("pagehide", handlePageHide);
-    };
-  }, [pipWindow]);
-
-  const closePiP = React.useCallback(() => {
-    setPipWindow((current) => {
-      if (current && !current.closed) {
-        current.close();
-      }
-      return null;
+  constructor() {
+    this.store = new ExternalStore<DocumentPiPWindow | null>(null, {
+      onDetach: () => this.close(),
     });
-  }, []);
+  }
 
-  const openPiP = React.useCallback(async () => {
-    if (!window.documentPictureInPicture) return;
-    if (pipWindow && !pipWindow.closed) {
-      pipWindow.focus();
+  close = (): void => {
+    this.detachPageHide?.();
+    this.detachPageHide = null;
+    const win = this.store.getSnapshot();
+    if (win && !win.closed) {
+      win.close();
+    }
+    this.store.setState(null);
+  };
+
+  open = async (): Promise<void> => {
+    if (typeof window === "undefined" || !window.documentPictureInPicture) return;
+    const current = this.store.getSnapshot();
+    if (current && !current.closed) {
+      current.focus();
       return;
     }
 
@@ -87,11 +90,43 @@ export function useDocumentPiP() {
         height: 620,
       });
       mirrorStylesheets(win.document);
-      setPipWindow(win);
+
+      const handlePageHide = () => {
+        this.detachPageHide = null;
+        this.store.setState(null);
+      };
+      win.addEventListener("pagehide", handlePageHide, { once: true });
+      this.detachPageHide = () => win.removeEventListener("pagehide", handlePageHide);
+
+      this.store.setState(win);
     } catch {
       // User dismissed or browser disallowed Document Picture-in-Picture.
     }
-  }, [pipWindow]);
+  };
+}
+
+export function useDocumentPiP() {
+  const controllerRef = React.useRef<DocumentPiPController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new DocumentPiPController();
+  }
+  const controller = controllerRef.current;
+
+  const pipSupported = React.useSyncExternalStore(
+    noopSubscribe,
+    getPipSupportedSnapshot,
+    () => false
+  );
+  const isNativeMac = React.useSyncExternalStore(
+    noopSubscribe,
+    getNativeMacSnapshot,
+    () => false
+  );
+  const pipWindow = React.useSyncExternalStore(
+    controller.store.subscribe,
+    controller.store.getSnapshot,
+    () => null
+  );
 
   return {
     pipWindow,
@@ -99,7 +134,7 @@ export function useDocumentPiP() {
     pipSupported,
     isNativeMac,
     isFloating: Boolean(pipWindow && !pipWindow.closed),
-    openPiP,
-    closePiP,
+    openPiP: controller.open,
+    closePiP: controller.close,
   };
 }

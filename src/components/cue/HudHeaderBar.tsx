@@ -165,7 +165,9 @@ export function HudHeaderBar({
             type="password"
             value={keyDraft}
             onChange={(e) => onKeyDraftChange(e.target.value)}
-            placeholder="OpenAI key (sk-...) for live gpt-4.1-mini charts"
+            placeholder="OpenAI key (sk-..., memory only — never saved to disk)"
+            autoComplete="off"
+            spellCheck={false}
             className="flex-1 bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
             aria-label="OpenAI API key input"
           />

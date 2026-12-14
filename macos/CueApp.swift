@@ -44,11 +44,16 @@ final class NativeSpeechController: @unchecked Sendable {
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private(set) var isListening = false
 
-    func start(onEvent: @escaping @MainActor (String, Bool) -> Void, onError: @escaping @MainActor (String) -> Void) {
+    func start(
+        onEvent: @escaping @MainActor (String, Bool) -> Void,
+        onError: @escaping @MainActor (String) -> Void
+    ) {
         SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
             guard let self else { return }
             guard authStatus == .authorized else {
-                Task { @MainActor in onError("Speech permission denied — enable in System Settings > Privacy > Speech Recognition.") }
+                Task { @MainActor in
+                    onError("Speech permission denied — enable in System Settings > Privacy > Speech Recognition.")
+                }
                 return
             }
             Task { @MainActor in
@@ -58,7 +63,10 @@ final class NativeSpeechController: @unchecked Sendable {
     }
 
     @MainActor
-    private func beginCapture(onEvent: @escaping @MainActor (String, Bool) -> Void, onError: @escaping @MainActor (String) -> Void) {
+    private func beginCapture(
+        onEvent: @escaping @MainActor (String, Bool) -> Void,
+        onError: @escaping @MainActor (String) -> Void
+    ) {
         stop()
         guard let recognizer, recognizer.isAvailable else {
             onError("macOS Speech Recognizer unavailable right now.")
@@ -113,21 +121,78 @@ final class NativeSpeechController: @unchecked Sendable {
 
 // MARK: - Main macOS App Delegate
 @MainActor
-final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate {
+final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
     private var panel: CuePanel!
     private var webView: WKWebView!
     private var statusItem: NSStatusItem!
     private let speech = NativeSpeechController()
     private let defaultUrlKey = "CueServerURL"
+    private let fallbackLocalURL = URL(string: "http://localhost:3015")!
+    private var trustedOriginURL: URL = URL(string: "http://localhost:3015")!
 
-    private var currentServerURL: String {
-        if let idx = CommandLine.arguments.firstIndex(of: "--url"), idx + 1 < CommandLine.arguments.count {
-            return CommandLine.arguments[idx + 1]
+    /// Validates that only HTTPS remotes or loopback HTTP development servers are permitted.
+    private func parseAllowedServerURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return nil
         }
-        if let env = ProcessInfo.processInfo.environment["CUE_URL"], !env.isEmpty {
-            return env
+
+        if scheme == "https" {
+            return url
         }
-        return UserDefaults.standard.string(forKey: defaultUrlKey) ?? "http://localhost:3015"
+        if scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+            return url
+        }
+        return nil
+    }
+
+    private func normalizedPort(for url: URL) -> Int {
+        if let port = url.port { return port }
+        return url.scheme?.lowercased() == "https" ? 443 : 80
+    }
+
+    private func isTrustedOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        guard let trustedScheme = trustedOriginURL.scheme?.lowercased(),
+              let trustedHost = trustedOriginURL.host?.lowercased() else {
+            return false
+        }
+        let originScheme = origin.protocol.lowercased()
+        let originHost = origin.host.lowercased()
+        let originPort = origin.port == 0 ? (originScheme == "https" ? 443 : 80) : origin.port
+        return originScheme == trustedScheme
+            && originHost == trustedHost
+            && originPort == normalizedPort(for: trustedOriginURL)
+    }
+
+    private func isTrustedNavigationURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              let trustedScheme = trustedOriginURL.scheme?.lowercased(),
+              let trustedHost = trustedOriginURL.host?.lowercased() else {
+            return false
+        }
+        return scheme == trustedScheme
+            && host == trustedHost
+            && normalizedPort(for: url) == normalizedPort(for: trustedOriginURL)
+    }
+
+    private var currentServerURL: URL {
+        if let idx = CommandLine.arguments.firstIndex(of: "--url"),
+           idx + 1 < CommandLine.arguments.count,
+           let parsed = parseAllowedServerURL(CommandLine.arguments[idx + 1]) {
+            return parsed
+        }
+        if let env = ProcessInfo.processInfo.environment["CUE_URL"],
+           let parsed = parseAllowedServerURL(env) {
+            return parsed
+        }
+        if let saved = UserDefaults.standard.string(forKey: defaultUrlKey),
+           let parsed = parseAllowedServerURL(saved) {
+            return parsed
+        }
+        return fallbackLocalURL
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -150,7 +215,7 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
         menu.addItem(NSMenuItem(title: "Snap Screen Behind Cue", action: #selector(menuCaptureScreen), keyEquivalent: "s"))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Use Local Dev (localhost:3015)", action: #selector(useLocalURL), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Set Custom Server URL...", action: #selector(promptCustomURL), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Set Custom HTTPS URL...", action: #selector(promptCustomURL), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit Cue", action: #selector(quitApp), keyEquivalent: "q"))
         statusItem.menu = menu
@@ -169,7 +234,6 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
 
         panel = CuePanel(contentRect: rect)
 
-        // Translucent macOS HUD vibrancy container
         let effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: rect.size))
         effectView.material = .hudWindow
         effectView.blendingMode = .behindWindow
@@ -181,14 +245,15 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
         effectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
         effectView.autoresizingMask = [.width, .height]
 
-        // 28px native drag strip at top
         let dragHeight: CGFloat = 28
-        let dragBar = DragBarView(frame: NSRect(x: 0, y: rect.height - dragHeight, width: rect.width, height: dragHeight))
+        let dragBar = DragBarView(
+            frame: NSRect(x: 0, y: rect.height - dragHeight, width: rect.width, height: dragHeight)
+        )
         dragBar.autoresizingMask = [.width, .minYMargin]
         dragBar.wantsLayer = true
         dragBar.layer?.backgroundColor = NSColor(calibratedRed: 0.06, green: 0.065, blue: 0.085, alpha: 0.94).cgColor
 
-        let gripLabel = NSTextField(labelWithString: "⋮⋮  CUE FLOATING SIDECAR")
+        let gripLabel = NSTextField(labelWithString: "⋮⋮  CUE FLOATING HUD")
         gripLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
         gripLabel.textColor = NSColor.white.withAlphaComponent(0.55)
         gripLabel.frame = NSRect(x: 12, y: 6, width: 220, height: 16)
@@ -201,20 +266,23 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
         closeBtn.autoresizingMask = [.minXMargin]
         dragBar.addSubview(closeBtn)
 
-        // Configure WKWebView + Two-Way JS Bridge
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "cueNative")
         let bootScript = WKUserScript(
-            source: "window.__CUE_NATIVE__ = { version: '1.0', platform: 'macos' };",
+            source: "Object.defineProperty(window, '__CUE_NATIVE__', { value: Object.freeze({ version: '1.0', platform: 'macos' }), writable: false });",
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
         config.userContentController.addUserScript(bootScript)
 
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: rect.width, height: rect.height - dragHeight), configuration: config)
+        webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: rect.width, height: rect.height - dragHeight),
+            configuration: config
+        )
         webView.autoresizingMask = [.width, .height]
         webView.setValue(false, forKey: "drawsBackground")
         webView.uiDelegate = self
+        webView.navigationDelegate = self
 
         effectView.addSubview(webView)
         effectView.addSubview(dragBar)
@@ -222,11 +290,25 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
     }
 
     private func loadConfiguredURL() {
-        guard let url = URL(string: currentServerURL) else { return }
-        webView.load(URLRequest(url: url))
+        let target = currentServerURL
+        trustedOriginURL = target
+        webView.load(URLRequest(url: target))
     }
 
-    // Auto-grant microphone capture inside WKWebView when requested
+    // Lock navigation strictly to the configured Cue origin (prevents cross-origin redirects).
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url, isTrustedNavigationURL(url) else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    // Grant media permissions strictly for the trusted Cue origin only.
     func webView(
         _ webView: WKWebView,
         requestMediaCapturePermissionFor origin: WKSecurityOrigin,
@@ -234,12 +316,18 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
         type: WKMediaCaptureType,
         decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
     ) {
-        decisionHandler(.grant)
+        decisionHandler(frame.isMainFrame && isTrustedOrigin(origin) ? .grant : .deny)
     }
 
-    // Receive JS -> Swift bridge messages
+    // Receive JS -> Swift bridge messages ONLY from the trusted main frame.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let dict = message.body as? [String: Any], let cmd = dict["cmd"] as? String else { return }
+        guard message.frameInfo.isMainFrame,
+              isTrustedOrigin(message.frameInfo.securityOrigin),
+              let dict = message.body as? [String: Any],
+              let cmd = dict["cmd"] as? String else {
+            return
+        }
+
         switch cmd {
         case "startSpeech":
             speech.start(
@@ -258,7 +346,7 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
         case "captureScreen":
             Task { await capturePrimaryScreenExcludingCue() }
         case "copyText":
-            if let text = dict["text"] as? String {
+            if let text = dict["text"] as? String, text.count <= 16_384 {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             }
@@ -269,13 +357,17 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
         }
     }
 
+    // Safe structured JS dispatch via callAsyncJavaScript (immune to string interpolation injection).
     private func dispatchToWeb(_ payload: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.__cueNativeEvent && window.__cueNativeEvent(\(json));")
+        webView.callAsyncJavaScript(
+            "if (typeof window.__cueNativeEvent === 'function') { window.__cueNativeEvent(payload); }",
+            arguments: ["payload": payload],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
     }
 
-    // Capture screen behind Cue excluding Cue.app's own floating window using ScreenCaptureKit
     private func capturePrimaryScreenExcludingCue() async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -317,25 +409,30 @@ final class CueAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHand
     }
 
     @objc private func useLocalURL() {
-        UserDefaults.standard.set("http://localhost:3015", forKey: defaultUrlKey)
+        UserDefaults.standard.set(fallbackLocalURL.absoluteString, forKey: defaultUrlKey)
         loadConfiguredURL()
     }
 
     @objc private func promptCustomURL() {
         let alert = NSAlert()
         alert.messageText = "Set Cue Server URL"
-        alert.informativeText = "Enter your local dev or deployed Vercel URL:"
+        alert.informativeText = "Enter an https:// deployment URL or http://localhost:<port>:"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        field.stringValue = currentServerURL
+        field.stringValue = trustedOriginURL.absoluteString
         alert.accessoryView = field
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn {
-            let urlStr = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !urlStr.isEmpty {
-                UserDefaults.standard.set(urlStr, forKey: defaultUrlKey)
+            let raw = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let valid = parseAllowedServerURL(raw) {
+                UserDefaults.standard.set(valid.absoluteString, forKey: defaultUrlKey)
                 loadConfiguredURL()
+            } else {
+                let errAlert = NSAlert()
+                errAlert.messageText = "Invalid Server URL"
+                errAlert.informativeText = "Only https:// URLs or http://localhost are allowed for security."
+                errAlert.runModal()
             }
         }
     }
