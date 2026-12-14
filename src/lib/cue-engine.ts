@@ -90,7 +90,7 @@ effCapacity = $devs == 1 ? 1.0 : ($devs == 2 ? 1.85 : ($devs == 3 ? 2.55 : ($dev
 daysToShip = @Round(effortDays / effCapacity, 1)
 gap = @Round(daysToShip - 10, 1)
 wkCostK = @Round($devs * 3.8, 1)
-kpis = Grid(3, [Metric("Est. Ship Time", daysToShip, "work days", daysToShip <= 10 ? "positive" : "negative"), Metric("vs 10-Day Target", gap <= 0 ? gap : gap, gap <= 0 ? "days early" : "days late", gap <= 0 ? "positive" : "negative"), Metric("Weekly Burn", @Currency(wkCostK, "$"), "k / wk team", "default")])
+kpis = Grid(3, [Metric("Est. Ship Time", daysToShip, "work days", daysToShip <= 10 ? "positive" : "negative"), Metric("vs 10-Day Target", gap, gap <= 0 ? "days early" : "days late", gap <= 0 ? "positive" : "negative"), Metric("Weekly Burn", @Currency(wkCostK, "$"), "k / wk team", "default")])
 chart = AreaChart("Remaining Work Days (Start → Day 10 Deadline)", ["Day 1", "Day 4", "Day 7", "Day 10", "Finish"], [effortDays, @Clamp(@Round(effortDays - effCapacity * 3, 1), 0, 30), @Clamp(@Round(effortDays - effCapacity * 6, 1), 0, 30), @Clamp(@Round(effortDays - effCapacity * 9, 1), 0, 30), 0], "Remaining Effort", [10, 7, 4, 0, 0], "10-Day Target", "d")
 div = Divider()
 controls = Stack("sm", [Slider("Engineers on Feature (Brooks' Law adjusted)", $devs, 1, 6, 1, "devs"), Grid(2, [Toggle("Cut Batch ZIP Export", $cutBatch, "Saves 6 dev-days"), Toggle("Defer Custom Fonts", $cutFonts, "Saves 3.5 dev-days")]), Toggle("Start QA in Parallel on Day 4", $earlyQa, "Removes 2.5-day end bottleneck")])

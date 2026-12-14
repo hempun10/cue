@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import type { DocumentPiPWindow } from "@/types/browser";
 
 const PortalContainerContext = React.createContext<HTMLElement | null>(null);
 
@@ -22,35 +23,25 @@ export function usePortalContainer() {
   return React.useContext(PortalContainerContext);
 }
 
-interface DocumentPiPWindow extends Window {
-  document: Document;
-}
+function mirrorStylesheets(targetDoc: Document): void {
+  targetDoc.documentElement.className = document.documentElement.className;
+  targetDoc.documentElement.style.cssText = document.documentElement.style.cssText;
+  targetDoc.body.className =
+    "bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased m-0 p-2 overflow-x-hidden";
+  targetDoc.title = "Cue — Live Visual HUD";
 
-declare global {
-  interface Window {
-    documentPictureInPicture?: {
-      requestWindow: (opts?: { width?: number; height?: number }) => Promise<DocumentPiPWindow>;
-      window: DocumentPiPWindow | null;
-    };
-    __CUE_NATIVE__?: {
-      version: string;
-      platform: string;
-    };
-    webkit?: {
-      messageHandlers?: {
-        cueNative?: {
-          postMessage: (msg: Record<string, unknown>) => void;
-        };
-      };
-    };
-    __cueNativeEvent?: (payload: {
-      type: "transcript" | "screen" | "status" | "error";
-      text?: string;
-      isFinal?: boolean;
-      dataUrl?: string;
-      status?: string;
-      message?: string;
-    }) => void;
+  const headNodes = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'));
+  for (const node of headNodes) {
+    if (node.tagName === "LINK") {
+      const link = targetDoc.createElement("link");
+      link.rel = "stylesheet";
+      link.href = (node as HTMLLinkElement).href;
+      targetDoc.head.appendChild(link);
+    } else {
+      const style = targetDoc.createElement("style");
+      style.textContent = node.textContent;
+      targetDoc.head.appendChild(style);
+    }
   }
 }
 
@@ -64,12 +55,24 @@ export function useDocumentPiP() {
     setIsNativeMac(typeof window !== "undefined" && Boolean(window.__CUE_NATIVE__));
   }, []);
 
-  const closePiP = React.useCallback(() => {
-    if (pipWindow && !pipWindow.closed) {
-      pipWindow.close();
-    }
-    setPipWindow(null);
+  // Ensure any floating PiP window closes cleanly if the host component unmounts.
+  React.useEffect(() => {
+    if (!pipWindow) return;
+    const handlePageHide = () => setPipWindow(null);
+    pipWindow.addEventListener("pagehide", handlePageHide);
+    return () => {
+      pipWindow.removeEventListener("pagehide", handlePageHide);
+    };
   }, [pipWindow]);
+
+  const closePiP = React.useCallback(() => {
+    setPipWindow((current) => {
+      if (current && !current.closed) {
+        current.close();
+      }
+      return null;
+    });
+  }, []);
 
   const openPiP = React.useCallback(async () => {
     if (!window.documentPictureInPicture) return;
@@ -83,37 +86,10 @@ export function useDocumentPiP() {
         width: 620,
         height: 620,
       });
-
-      // Mirror root classes and inline CSS vars (Next.js fonts, Tailwind v4 theme)
-      win.document.documentElement.className = document.documentElement.className;
-      win.document.documentElement.style.cssText = document.documentElement.style.cssText;
-      win.document.body.className = "bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased m-0 p-2 overflow-x-hidden";
-      win.document.title = "Cue — Live Visual HUD";
-
-      // Clone every stylesheet & inline style node into PiP window
-      const headNodes = Array.from(
-        document.querySelectorAll('link[rel="stylesheet"], style')
-      );
-      for (const node of headNodes) {
-        if (node.tagName === "LINK") {
-          const link = win.document.createElement("link");
-          link.rel = "stylesheet";
-          link.href = (node as HTMLLinkElement).href;
-          win.document.head.appendChild(link);
-        } else {
-          const style = win.document.createElement("style");
-          style.textContent = node.textContent;
-          win.document.head.appendChild(style);
-        }
-      }
-
-      win.addEventListener("pagehide", () => {
-        setPipWindow(null);
-      });
-
+      mirrorStylesheets(win.document);
       setPipWindow(win);
     } catch {
-      // User dismissed or browser disallowed PiP
+      // User dismissed or browser disallowed Document Picture-in-Picture.
     }
   }, [pipWindow]);
 

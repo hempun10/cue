@@ -18,7 +18,7 @@ Cue stays collapsed as a small bar at the top of your screen, listens to the cal
 Every view in Cue is parsed and rendered at runtime from OpenUI Lang programs rather than hardcoded dashboard screens:
 
 - **Reactive `$variables` & infix math:** Dragging a slider (`$devs`, `$demosWk`, `$adSpend`) or flipping a scope toggle (`$cutBatch`) recomputes KPI metrics and bends SVG curves at 60fps in the browser.
-- **Graphical component library ([src/lib/cue-openui.tsx](src/lib/cue-openui.tsx)):** `AreaChart` (dual cubic spline + hover crosshair), `DonutChart`, `CompareBars`, `CompareMatrix`, `BarMeter`, `Metric`, `Slider`, `Toggle`, `Select`, `CheckItem`, `Timer`, and `ActionButton`.
+- **Graphical component library ([src/lib/openui/](src/lib/openui/)):** `AreaChart` (dual cubic spline + hover crosshair), `DonutChart`, `CompareBars`, `CompareMatrix`, `BarMeter`, `Metric`, `Slider`, `Toggle`, `Select`, `CheckItem`, `Timer`, and `ActionButton`.
 - **Custom `@Functions` & Actions:** `@Currency`, `@Percent`, `@Clamp`, and `@FormatTime` alongside built-in OpenUI math (`@Round`, `@Sum`, `@Min`, `@Max`), plus `CopyText` and `PinDecision`.
 - **Live Inspector (`</>`):** Click the `</>` button in the floating bar to inspect the streamed OpenUI Lang source, live `$variable` bindings, and parse status (`0 parse errors`).
 - **State preservation on follow-ups:** Asking a follow-up question keeps your live dragged `$variables` intact instead of resetting the panel.
@@ -74,18 +74,37 @@ Make sure `pnpm dev` is running on `http://localhost:3015` (or point the menu ba
 ```text
 src/
   app/
-    api/openui/route.ts    # OpenAI gpt-4.1-mini streaming route + deterministic fallback
-    globals.css            # OKLCH semantic tokens & dark HUD styling
-    page.tsx               # App entry
+    api/openui/route.ts       # Zod-validated Next.js 15 streaming route + abort propagation
+    globals.css               # OKLCH semantic tokens & dark HUD styling
+    page.tsx                  # App entry
   components/cue/
-    CueApp.tsx             # 3-state floating HUD, Play Beats player, PiP, </> inspector
+    CueApp.tsx                # Top-level floating HUD orchestrator
+    HudHeaderBar.tsx          # Listening pill bar + inline BYOK key bar
+    SuggestionStrip.tsx       # Adaptive quick-question pills
+    InspectorDrawer.tsx       # Live OpenUI Lang source & $variable inspector
+    PinnedDecisionsStrip.tsx  # Pinned call decisions & clipboard brief
+    MeetingStageBackdrop.tsx  # Ambient call backdrop & Play Beats switcher
+  hooks/
+    use-cue-stream.ts         # Abort-safe OpenUI stream consumer + 1-shot syntax repair
+    use-speech-capture.ts     # Web Speech API + macOS native speech/screen capture bridge
+    use-meeting-beats.ts      # Progressive meeting beat scheduler
+    use-toast.ts              # Auto-clearing toast helper
   lib/
-    cue-openui.tsx         # @openuidev/react-lang component library & custom @Functions
-    cue-engine.ts          # Meeting tracks, progressive beats, and OpenUI Lang programs
-    pip-context.tsx        # Chrome Document Picture-in-Picture stylesheet/portal mirror
+    openui/
+      format.ts               # Number/currency/duration formatters + shared AudioContext chime
+      functions.ts            # Custom @Functions (@Currency, @Percent, @Clamp, @FormatTime) & Actions
+      layout.tsx              # CueCard, Stack, Row, Grid, Divider, Text, Metric
+      charts.tsx              # AreaChart, DonutChart, CompareBars, CompareMatrix, BarMeter
+      controls.tsx            # Slider, Toggle, Select, CheckItem, Timer, ActionButton
+      library.ts              # createLibrary() composition
+      prompt.ts               # System prompt + Zod OpenUI request schema
+    cue-engine.ts             # Meeting tracks, beats, speech routing, and stream sanitizer
+    pip-context.tsx           # Chrome Document Picture-in-Picture stylesheet/portal mirror
+  types/
+    browser.d.ts              # Typed Web Speech, Document PiP, and macOS bridge globals
 macos/
-  CueApp.swift             # Native macOS floating NSPanel + Speech + ScreenCaptureKit
-  build-cue-app.sh         # Ad-hoc compile & codesign script
+  CueApp.swift                # Native macOS floating NSPanel + Speech + ScreenCaptureKit
+  build-cue-app.sh            # Ad-hoc compile & codesign script
 ```
 
 ## License
